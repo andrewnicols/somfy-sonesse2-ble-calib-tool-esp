@@ -178,7 +178,7 @@ void printHelp() {
   Serial.println("│   read <prefix>       Read characteristic by UUID prefix");
   Serial.println("│   write <prefix> <hex>  Write raw bytes to UUID prefix");
   Serial.println("│");
-  Serial.println("│ DANGER ZONE");
+  Serial.println("│ DANGER ZONE (confirm with yes-... as the next command)");
   Serial.println("│   factory-reset       Full factory reset            ★★");
   Serial.println("│   leave-network       Leave Zigbee network          ★★★");
   Serial.println("│   delivery-mode       Motor off until button press  ★★");
@@ -1569,7 +1569,9 @@ void historyDown() {
 }
 
 // ─── Escape Sequence Parser ──────────────────────────────────────
-// Handles VT100 arrow keys: ESC [ A (up), ESC [ B (down)
+// Handles VT100 arrow keys: ESC [ A (up), ESC [ B (down), and the
+// "application cursor" variant ESC O A / ESC O B that some terminals send
+// (e.g. PuTTY, macOS Terminal in some modes).
 enum EscState { ESC_NONE, ESC_GOT_ESC, ESC_GOT_BRACKET };
 EscState escState = ESC_NONE;
 
@@ -1580,7 +1582,7 @@ bool handleEscape(char c) {
       if (c == 27) { escState = ESC_GOT_ESC; return true; }
       return false;
     case ESC_GOT_ESC:
-      if (c == '[') { escState = ESC_GOT_BRACKET; return true; }
+      if (c == '[' || c == 'O') { escState = ESC_GOT_BRACKET; return true; }
       escState = ESC_NONE;
       return false;  // wasn't an escape sequence, let it through
     case ESC_GOT_BRACKET:
@@ -1594,6 +1596,17 @@ bool handleEscape(char c) {
   return false;
 }
 
+// Danger-zone confirmation: 'yes-...' is only accepted as the very next
+// command after the one that asked for it.
+String pendingConfirm = "";
+
+bool takeConfirm(const String& cmd, const String& pending, const char* ask) {
+  if (pending == cmd) return true;
+  Serial.print("  [ERR] Nothing to confirm. Run '"); Serial.print(ask);
+  Serial.print("' first; '"); Serial.print(cmd); Serial.println("' must be the next command.");
+  return false;
+}
+
 void processCommand(String input) {
   input.trim();
   if (input.length() == 0) return;
@@ -1603,6 +1616,9 @@ void processCommand(String input) {
   String arg = (spaceIdx >= 0) ? input.substring(spaceIdx + 1) : "";
   arg.trim();
   cmd.toLowerCase();
+
+  String pending = pendingConfirm;
+  pendingConfirm = "";
 
   if (cmd == "help" || cmd == "?") { printHelp(); }
   else if (cmd == "status") { printStatus(); }
@@ -1716,16 +1732,18 @@ void processCommand(String input) {
   else if (cmd == "range") { if (arg.length() == 0) { printERR("Usage: range start|half|full"); return; } arg.toLowerCase(); cmdConfigRange(arg); }
   else if (cmd == "limit") { if (arg.length() == 0) { printERR("Usage: limit up|down"); return; } arg.toLowerCase(); cmdSetLimit(arg); }
   else if (cmd == "dir") { if (arg.length() == 0) { printERR("Usage: dir cw|ccw"); return; } arg.toLowerCase(); cmdSetDir(arg); }
-  else if (cmd == "factory-reset") { cmdFactoryReset(); }
+  else if (cmd == "factory-reset") { cmdFactoryReset(); pendingConfirm = "yes-reset"; }
   else if (cmd == "yes-reset") {
+    if (!takeConfirm(cmd, pending, "factory-reset")) return;
     printInfo("Sending factory reset...");
     uint8_t v=0x01;
     if (bleWriteFlexible(UUID_FACTORY_RST, &v, 1)) {
       printOK("Factory reset sent!"); Serial.println("  Enable permit-join on coordinator now!");
     }
   }
-  else if (cmd == "leave-network") { cmdLeaveNetwork(); }
+  else if (cmd == "leave-network") { cmdLeaveNetwork(); pendingConfirm = "yes-leave"; }
   else if (cmd == "yes-leave") {
+    if (!takeConfirm(cmd, pending, "leave-network")) return;
     printInfo("Sending leave network...");
     uint8_t v=0x01;
     if (bleWriteFlexible(UUID_LEAVE_NET, &v, 1)) {
@@ -1733,7 +1751,17 @@ void processCommand(String input) {
     }
   }
   else if (cmd == "delivery-mode") {
-    printWARN("Motor will switch OFF until button press.");
+    Serial.println();
+    Serial.println("  ╔════════════════════════════════════════╗");
+    Serial.println("  ║  WARNING: DELIVERY MODE                ║");
+    Serial.println("  ║  Motor switches OFF until its physical ║");
+    Serial.println("  ║  button is pressed (often hidden)      ║");
+    Serial.println("  ║  Type 'yes-delivery' to confirm        ║");
+    Serial.println("  ╚════════════════════════════════════════╝");
+    pendingConfirm = "yes-delivery";
+  }
+  else if (cmd == "yes-delivery") {
+    if (!takeConfirm(cmd, pending, "delivery-mode")) return;
     uint8_t v=0x01;
     if (bleWriteFlexible(UUID_DELIVERY, &v, 1)) printOK("Delivery mode sent");
   }
@@ -1804,12 +1832,20 @@ void setup() {
   Serial.print("somfy> ");
 }
 
+char lastInputChar = 0;
+
 void loop() {
   while (Serial.available()) {
     char c = Serial.read();
+    char prev = lastInputChar;
+    lastInputChar = c;
 
     // Handle escape sequences (arrow keys)
     if (handleEscape(c)) continue;
+
+    // Terminals differ in what Enter sends: CR (screen, PuTTY, macOS),
+    // LF, or CRLF (Windows, Arduino IDE monitor). Treat CRLF as one Enter.
+    if (c == '\n' && prev == '\r') continue;
 
     if (c == '\n' || c == '\r') {
       Serial.println();
