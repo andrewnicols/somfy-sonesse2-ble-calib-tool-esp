@@ -6,6 +6,7 @@ com.somfy.pro/
 
 # Arduino build artifacts
 build/
+dist/
 *.elf
 *.bin
 *.hex
@@ -24,3 +25,5 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+*.egg-info/
+__pycache__/
